@@ -25,7 +25,9 @@ type PatroniResponse struct {
 }
 
 type patroniClient struct {
-	resty *resty.Client
+	resty    *resty.Client
+	username string
+	password string
 }
 
 func (p *patroniClient) GetMetrics() (PatroniResponse, error) {
@@ -48,7 +50,9 @@ func (p *patroniClient) GetMetrics() (PatroniResponse, error) {
 
 func NewPatroniClient(httpClient *resty.Client, opts opts.PatroniOpts) *patroniClient {
 	httpClient.SetHostURL(fmt.Sprintf("%s:%s", opts.Host, opts.Port))
-	return &patroniClient{
-		resty: httpClient,
+	client := &patroniClient{resty: httpClient}
+	if opts.AuthEnabled {
+		client.username, client.password = opts.Username, opts.Password
 	}
+	return client
 }

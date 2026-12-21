@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
+	"io/ioutil"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/go-kit/kit/log/level"
 	"github.com/go-resty/resty/v2"
@@ -28,6 +31,9 @@ var (
 func main() {
 	kingpin.Flag("patroni.host", "Patroni host or IP Address").Default("http://localhost").StringVar(&opts.Host)
 	kingpin.Flag("patroni.port", "Patroni port").Default("8008").StringVar(&opts.Port)
+	kingpin.Flag("patroni.auth.enabled", "Patroni REST API authentication is enabled: verify that every cluster member enforces it and accepts the same credentials.").BoolVar(&opts.AuthEnabled)
+	kingpin.Flag("patroni.auth.username", "Patroni REST API username (restapi.authentication.username).").Envar("PATRONI_EXPORTER_AUTH_USERNAME").StringVar(&opts.Username)
+	passwordFile := kingpin.Flag("patroni.auth.password-file", "File containing the Patroni REST API password. Alternatively set PATRONI_EXPORTER_AUTH_PASSWORD.").String()
 
 	promlogConfig := &promlog.Config{}
 	logger := promlog.New(promlogConfig)
@@ -38,10 +44,20 @@ func main() {
 	level.Info(logger).Log("msg", "Starting patroni_exporter", "version", version.Info())
 	level.Info(logger).Log("msg", "Build context", "context", version.BuildContext())
 
+	if opts.AuthEnabled {
+		if err := loadPassword(*passwordFile); err != nil {
+			level.Error(logger).Log("msg", "Invalid authentication configuration", "err", err)
+			os.Exit(1)
+		}
+	}
+
 	httpClient := resty.New().SetTimeout(*timeout)
 	patroniClient := client.NewPatroniClient(httpClient, opts)
 	patroniCollector := collector.NewPatroniCollector(patroniClient, logger)
 	prometheus.MustRegister(patroniCollector)
+	if opts.AuthEnabled {
+		prometheus.MustRegister(collector.NewAuthCollector(patroniClient, logger))
+	}
 	prometheus.MustRegister(version.NewCollector("patroni_exporter"))
 
 	setupHandler()
@@ -63,4 +79,22 @@ func setupHandler() {
 		</body>
 		</html>`))
 	})
+}
+
+// loadPassword reads the REST API password from the file or, if no file is
+// given, from the environment, and checks that credentials are complete.
+func loadPassword(file string) error {
+	if file != "" {
+		b, err := ioutil.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		opts.Password = strings.TrimRight(string(b), "\r\n")
+	} else {
+		opts.Password = os.Getenv("PATRONI_EXPORTER_AUTH_PASSWORD")
+	}
+	if opts.Username == "" || opts.Password == "" {
+		return errors.New("--patroni.auth.enabled requires a username (--patroni.auth.username) and a password (--patroni.auth.password-file or PATRONI_EXPORTER_AUTH_PASSWORD)")
+	}
+	return nil
 }
