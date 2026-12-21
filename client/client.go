@@ -50,6 +50,10 @@ func (p *patroniClient) GetMetrics() (PatroniResponse, error) {
 
 func NewPatroniClient(httpClient *resty.Client, opts opts.PatroniOpts) *patroniClient {
 	httpClient.SetHostURL(fmt.Sprintf("%s:%s", opts.Host, opts.Port))
+	// Patroni never answers with a redirect. Following one would send the
+	// request, and for the auth probe the credentials, to a host the operator
+	// did not configure, so a redirect is an error instead.
+	httpClient.SetRedirectPolicy(resty.NoRedirectPolicy())
 	client := &patroniClient{resty: httpClient}
 	if opts.AuthEnabled {
 		client.username, client.password = opts.Username, opts.Password

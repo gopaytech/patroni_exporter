@@ -145,3 +145,52 @@ func TestProbeAuthHonoursContextDeadline(t *testing.T) {
 	assert.Equal(t, client.AuthProbeInconclusive, res)
 	assert.Less(t, int64(time.Since(start)), int64(2*time.Second))
 }
+
+// A redirect must never be followed: the probe carries credentials and is a
+// PATCH, so following one could send both to a host the operator did not
+// configure. Two ports on the same host are used because that is the case Go's
+// own "drop Authorization on cross-domain redirects" rule does not cover.
+func TestProbeAuthDoesNotFollowRedirects(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var targetRequests int
+		var sawAuthHeader bool
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetRequests++
+			sawAuthHeader = sawAuthHeader || r.Header.Get("Authorization") != ""
+			w.WriteHeader(http.StatusBadRequest) // what an accepting Patroni answers
+		}))
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/config", code)
+		}))
+
+		c := client.NewPatroniClient(resty.New(), opts.PatroniOpts{
+			Host: "http://127.0.0.1", Port: redirector.Listener.Addr().String()[len("127.0.0.1:"):],
+			AuthEnabled: true, Username: "u", Password: "p",
+		})
+		for _, withCreds := range []bool{false, true} {
+			res, err := c.ProbeAuth(ctx, withCreds)
+			assert.Error(t, err, "redirect %d, credentials=%v", code, withCreds)
+			assert.Equal(t, client.AuthProbeInconclusive, res, "redirect %d, credentials=%v", code, withCreds)
+		}
+		assert.Equal(t, 0, targetRequests, "redirect %d was followed", code)
+		assert.False(t, sawAuthHeader, "credentials were forwarded by redirect %d", code)
+		redirector.Close()
+		target.Close()
+	}
+}
+
+// The same applies to the status and role request: a redirect is an error, not a detour.
+func TestGetMetricsDoesNotFollowRedirects(t *testing.T) {
+	var targetRequests int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { targetRequests++ }))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/patroni", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	c := client.NewPatroniClient(resty.New(), opts.PatroniOpts{Host: "http://127.0.0.1", Port: redirector.Listener.Addr().String()[len("127.0.0.1:"):]})
+	_, err := c.GetMetrics()
+	assert.Error(t, err)
+	assert.Equal(t, 0, targetRequests)
+}

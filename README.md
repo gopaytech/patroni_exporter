@@ -66,6 +66,8 @@ not authentication is enabled). The two probes run under one deadline, `--patron
 Prometheus' `scrape_timeout`, because a timed-out scrape drops every metric, including `patroni_node_up`.
 
 Notes:
+- **Redirects are not followed.** Patroni never answers with one, so a `3xx` from the configured address is treated as an error (`node_up 0`, `probe_success 0`) and nothing is sent on to another host. This keeps the credentials from being forwarded anywhere but the node you configured.
+- **Patroni versions.** The probe relies on Patroni checking access before it reads the request: a missing or wrong credential gets `401`, and a granted one gets `400` for the empty body (`411` if no `Content-Length` is sent). Tested against Patroni 2.1.7, 3.0.0, 3.2.2, 3.3.8, 4.0.1, 4.0.12, 4.1.0, 4.1.6 and 5.0.0, with the same results. Other releases are expected to behave the same but were not run.
 - Each scrape adds one unauthenticated probe, a deliberate `401` that Patroni may log, per node. With `--patroni.host=http://localhost` it comes from `127.0.0.1`.
 - Run the exporter on the node itself. Probes from `127.0.0.1` pass the `restapi.allowlist: [127.0.0.1]` of the recommended setup. An exporter running elsewhere is blocked by the allowlist.
 - A `403` (Patroni `restapi.allowlist` or a required client certificate) is inconclusive: no verdict is reported and `probe_success` is 0.
