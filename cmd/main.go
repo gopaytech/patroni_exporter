@@ -21,6 +21,7 @@ import (
 var (
 	listenAddress = kingpin.Flag("web.listen-address", "Address to listen on for web interface and telemetry.").Default(":9933").String()
 	metricsPath   = kingpin.Flag("web.telemetry-path", "Path under which to expose metrics.").Default("/metrics").String()
+	timeout       = kingpin.Flag("patroni.timeout", "Timeout for requests to the Patroni API.").Default("5s").Duration()
 	opts          = options.PatroniOpts{}
 )
 
@@ -37,7 +38,7 @@ func main() {
 	level.Info(logger).Log("msg", "Starting patroni_exporter", "version", version.Info())
 	level.Info(logger).Log("msg", "Build context", "context", version.BuildContext())
 
-	httpClient := resty.New()
+	httpClient := resty.New().SetTimeout(*timeout)
 	patroniClient := client.NewPatroniClient(httpClient, opts)
 	patroniCollector := collector.NewPatroniCollector(patroniClient, logger)
 	prometheus.MustRegister(patroniCollector)
@@ -58,7 +59,7 @@ func setupHandler() {
 		<head><title>Patroni Exporter</title></head>
 		<body>
 		<h1>Patroni Exporter</h1>
-		<p><a href="` + *metricsPath + `"></p>
+		<p><a href="` + *metricsPath + `">Metrics</a></p>
 		</body>
 		</html>`))
 	})

@@ -15,8 +15,15 @@ func init() {
 }
 
 var (
-	possiblePatroniState = [...]string{"RUNNING", "STOPPED", "PROMOTED", "UNKNOWN"}
-	possiblePatroniRole  = [...]string{"MASTER", "PRIMARY", "REPLICA", "STANDBY_LEADER"}
+	possiblePatroniState = [...]string{
+		"RUNNING", "STOPPED", "PROMOTED", "UNKNOWN",
+		"STARTING", "STOPPING", "RESTARTING", "CRASHED",
+		"START FAILED", "STOP FAILED", "RESTART FAILED",
+		"INITIALIZING NEW CLUSTER", "INITDB FAILED",
+		"RUNNING CUSTOM BOOTSTRAP SCRIPT", "CUSTOM BOOTSTRAP FAILED",
+		"CREATING REPLICA",
+	}
+	possiblePatroniRole = [...]string{"MASTER", "PRIMARY", "REPLICA", "STANDBY_LEADER", "DEMOTED", "UNINITIALIZED"}
 )
 
 type patroniCollector struct {
@@ -62,6 +69,8 @@ func createPatroniCollectorFactory(client client.PatroniClient, logger log.Logge
 func (p *patroniCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- p.stateDesc
 	ch <- p.roleDesc
+	ch <- p.staticDesc
+	ch <- p.upDesc
 }
 
 func (p *patroniCollector) Collect(ch chan<- prometheus.Metric) {

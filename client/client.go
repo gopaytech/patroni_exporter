@@ -10,37 +10,37 @@ import (
 )
 
 type PatroniClient interface {
-	GetMetrics() (patroniJSONResp, error)
+	GetMetrics() (PatroniResponse, error)
 }
 
-type patroniField struct {
+type PatroniField struct {
 	Scope   string `json:"scope"`
 	Version string `json:"version"`
 }
 
-type patroniJSONResp struct {
+type PatroniResponse struct {
 	State   string       `json:"state"`
 	Role    string       `json:"role"`
-	Patroni patroniField `json:"patroni"`
+	Patroni PatroniField `json:"patroni"`
 }
 
 type patroniClient struct {
 	resty *resty.Client
 }
 
-func (p *patroniClient) GetMetrics() (patroniJSONResp, error) {
+func (p *patroniClient) GetMetrics() (PatroniResponse, error) {
 	resp, err := p.resty.R().Get("/patroni")
 	if err != nil {
-		return patroniJSONResp{}, err
+		return PatroniResponse{}, err
 	}
 	if resp.IsError() {
-		return patroniJSONResp{}, fmt.Errorf("got response status %d", resp.StatusCode())
+		return PatroniResponse{}, fmt.Errorf("got response status %d", resp.StatusCode())
 	}
 
-	var objmap patroniJSONResp
+	var objmap PatroniResponse
 	err = json.Unmarshal(resp.Body(), &objmap)
 	if err != nil {
-		return patroniJSONResp{}, err
+		return PatroniResponse{}, err
 	}
 
 	return objmap, nil
