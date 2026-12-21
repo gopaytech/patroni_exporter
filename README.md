@@ -40,12 +40,14 @@ Specify the request timeout with `--patroni.timeout` (default `5s`).
 
 ### REST API authentication check
 
-If Patroni's REST API authentication (`restapi.authentication`) is enabled, the exporter can verify that **every
-member of the cluster enforces it and accepts the same username and password**:
+If Patroni's REST API authentication (`restapi.authentication`) is enabled, the exporter can check **its own node**: that
+the node rejects requests without credentials, and that it accepts the username and password you configured. Run one
+exporter per node, all with the same credential (for example rendered from Vault), and compare the nodes in Prometheus
+to see whether the whole cluster is consistent.
 
 ```bash
 echo -n 'the-restapi-password' > /etc/patroni_exporter/password   # keep this file readable by the exporter only
-./patroni_exporter --patroni.auth.enabled \
+./patroni_exporter --patroni.host=http://localhost --patroni.auth.enabled \
   --patroni.auth.username=patroni \
   --patroni.auth.password-file=/etc/patroni_exporter/password
 ```
@@ -55,27 +57,21 @@ echo -n 'the-restapi-password' > /etc/patroni_exporter/password   # keep this fi
 | `--patroni.auth.enabled` | Turn the check on (off by default). Requires a username and password, otherwise the exporter exits. |
 | `--patroni.auth.username` | REST API username. Can also be set with `PATRONI_EXPORTER_AUTH_USERNAME`. |
 | `--patroni.auth.password-file` | File holding the password. Can also be set with `PATRONI_EXPORTER_AUTH_PASSWORD`. There is deliberately no plain `--password` flag, it would be visible in the process list. |
-| `--patroni.auth.interval` | How long to reuse the result of the check (default `1m`, `0` checks on every scrape). See below. |
-| `--patroni.auth.allow-any-member-endpoint` | Also probe members whose `api_url` scheme or port differ from `--patroni.host` and `--patroni.port`. Off by default. |
 
-Each check reads the member list from `GET /cluster` and sends two probes to each member's
-`api_url`: one without credentials and one with them. The probe is `PATCH /config` with an empty body. Patroni checks
-access before looking at the request, so this is answered with `401` when credentials are missing or wrong, and with
-`400` once access is granted (an empty body is rejected before anything is read or changed, whether or not
-authentication is enabled). `PATCH /config` is used instead of `POST /failsafe` because `/failsafe` skips the
-`restapi.allowlist_include_members` check and would be answered with `403` from another member.
-
-How often it runs, and how long it can take:
-- **The result is cached for `--patroni.auth.interval` (default 1m)**, not recomputed on every scrape. A check sends 2 requests to every member, and each unauthenticated one is a deliberate `401` that Patroni may log and that a SIEM or fail2ban rule counting auth failures can pick up. With the exporter on every member of an N-member cluster, checking on every scrape would be 2N² requests per scrape interval across the cluster. Credentials rarely change, so a stale result is acceptable. A change shows up within one interval, and `patroni_cluster_auth_last_check_timestamp_seconds` tells you how old the result is. Set `--patroni.auth.interval=0` to check on every scrape.
-- **A whole check runs under one deadline, `--patroni.timeout`** (member list and all probes together). Members that have not answered by then are reported as inconclusive (`member_probe_success 0`), so a check cannot make a scrape longer than the deadline. Keep `--patroni.timeout` well below Prometheus' `scrape_timeout`, because a timed-out scrape drops every metric, including `patroni_node_up`. A check that fails because the member list could not be fetched is not cached and is retried on the next scrape.
+On every scrape the exporter sends two probes to the node it is pointed at (`--patroni.host` and `--patroni.port`), one
+without credentials and one with them, and never to any other host. The probe is `PATCH /config` with an empty body.
+Patroni checks access before looking at the request, so this is answered with `401` when credentials are missing or
+wrong, and with `400` once access is granted (an empty body is rejected before anything is read or changed, whether or
+not authentication is enabled). The two probes run under one deadline, `--patroni.timeout`. Keep it well below
+Prometheus' `scrape_timeout`, because a timed-out scrape drops every metric, including `patroni_node_up`.
 
 Notes:
-- **Where credentials are sent.** `api_url` comes from Patroni's DCS, so anyone who can write there could point a member at a host they control. To limit that, the exporter only probes members whose scheme and port match `--patroni.host` and `--patroni.port`. Other members are skipped with a warning (and reported as `probe_success 0`), and nothing is sent to them, with or without credentials. Use `--patroni.auth.allow-any-member-endpoint` only if your members really listen elsewhere. This narrows the exposure, it doesn't remove it: a host on the same port is still probed, so only enable the check against a cluster and DCS you trust.
-- Credentials are sent over plain HTTP when `--patroni.host` is `http://` (the RFC's Option 1). The exporter logs a warning about this once at startup.
+- Each scrape adds one unauthenticated probe, a deliberate `401` that Patroni may log, per node. With `--patroni.host=http://localhost` it comes from `127.0.0.1`.
+- Run the exporter on the node itself. Probes from `127.0.0.1` pass the `restapi.allowlist: [127.0.0.1]` of the recommended setup. An exporter running elsewhere is blocked by the allowlist.
+- A `403` (Patroni `restapi.allowlist` or a required client certificate) is inconclusive: no verdict is reported and `probe_success` is 0.
+- The credential travels over HTTP to `--patroni.host`. For `localhost` it never leaves the machine. For a remote `http://` host the exporter logs a warning at startup.
 - Patroni only protects write endpoints (restart, reload, switchover, ...). Read endpoints such as `/patroni` are always open.
-- Run the exporter on a cluster member (the usual `--patroni.host=http://localhost`). With `restapi.allowlist_include_members: true` the other members then accept its probes. An exporter running elsewhere is blocked by the allowlist.
-- A `403` (Patroni `restapi.allowlist` or a required client certificate) is reported as inconclusive. Allow the exporter's address, or the check cannot give a verdict for that member.
-- Only plain HTTP basic auth is supported. mTLS (`restapi.verify_client`) and client certificates are not. Members with an `https` `api_url` must use a certificate the exporter trusts (on Linux, point `SSL_CERT_FILE` at your CA bundle if it is not in the system store).
+- Only plain HTTP basic auth is supported. mTLS (`restapi.verify_client`) and client certificates are not. With an `https` `--patroni.host` the exporter must trust the certificate (on Linux, point `SSL_CERT_FILE` at your CA bundle if it is not in the system store).
 
 ### Metrics
 
@@ -86,19 +82,49 @@ Notes:
 | `patroni_cluster_node_role` | `role`, `scope` | One-hot gauge of the node role (master, primary, replica, standby_leader, ...) |
 | `patroni_cluster_node_static` | `version` | Constant 1, carries the Patroni version |
 
-With `--patroni.auth.enabled`, these are also exposed:
+With `--patroni.auth.enabled`, these are also exposed for this node:
 
-| Metric | Labels | Description |
-|---|---|---|
-| `patroni_cluster_auth_synced` | | 1 only if every member was verified to enforce auth **and** accept the configured credentials. Alert on `== 0`. |
-| `patroni_cluster_auth_member_enabled` | `member` | 1 if REST API auth is enabled on the member (it rejects unauthenticated requests), 0 if it accepts them |
-| `patroni_cluster_auth_member_credentials_valid` | `member` | 1 if the member accepts the configured credentials, 0 if it rejects them (password or username differs) |
-| `patroni_cluster_auth_member_probe_success` | `member` | 1 if both probes gave a conclusive answer. 0 for an unreachable member or a `403` |
-| `patroni_cluster_auth_check_success` | | 1 if the member list could be fetched |
-| `patroni_cluster_auth_last_check_timestamp_seconds` | | Unix time of the last check. The check is cached, so this can be older than the scrape |
+| Metric | Description |
+|---|---|
+| `patroni_node_auth_enabled` | 1 if REST API auth is enabled on the node (it rejects unauthenticated requests), 0 if it accepts them |
+| `patroni_node_auth_credentials_valid` | 1 if the node accepts the configured credentials, 0 if it rejects them (the password or the username differs) |
+| `patroni_node_auth_probe_success` | 1 if both probes gave a conclusive answer. 0 for an unreachable node, a timeout or a `403` |
 
-`patroni_cluster_auth_synced` is 0 when a member could not be checked, so a member that is down also pushes it to 0.
-Use `member_probe_success`, `member_enabled` and `member_credentials_valid` to tell a real mismatch from an unreachable node.
+`enabled` and `credentials_valid` are only exposed when their probe gave a conclusive answer, so an unreachable node or a
+`403` never looks like "auth disabled" or "wrong password".
+
+#### Checking the whole cluster
+
+Every exporter reports on its own node, so compare the nodes in Prometheus. Alerts that name the node:
+
+```yaml
+- alert: PatroniAuthDisabled
+  expr: patroni_node_auth_enabled == 0
+  for: 5m
+- alert: PatroniAuthCredentialsRejected      # different password or username than the exporter's
+  expr: patroni_node_auth_credentials_valid == 0
+  for: 5m
+- alert: PatroniAuthCheckFailing             # no verdict: node down, timeout or 403
+  expr: patroni_node_auth_probe_success == 0
+  for: 5m
+```
+
+For one value per cluster, `cluster` here is a label you attach to your Patroni targets (the metrics carry no cluster label):
+
+```yaml
+- record: patroni:node_auth_ok               # 1 only if the node enforces auth AND accepts the credentials
+  expr: patroni_node_auth_enabled * patroni_node_auth_credentials_valid
+- record: patroni:cluster_auth_synced        # 1 only if every node with a verdict is ok
+  expr: min by (cluster) (patroni:node_auth_ok)
+```
+
+A node without a verdict has no `patroni:node_auth_ok` series and drops out of the `min`, so keep the
+`PatroniAuthCheckFailing` alert, and alert on a missing exporter (`absent()` or a node count) to cover nodes that have
+no exporter at all.
+
+If the credentials do not match on **every** node (`credentials_valid == 0` everywhere), the credential given to the
+exporters is probably the one that is stale, so check it against Vault first. The exporter can only test the one
+credential it holds.
 
 If Patroni reports a state or role outside the known lists, all series for that metric are 0.
 

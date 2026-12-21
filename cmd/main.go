@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/ioutil"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -33,10 +35,8 @@ var (
 func main() {
 	kingpin.Flag("patroni.host", "Patroni host or IP Address").Default("http://localhost").StringVar(&opts.Host)
 	kingpin.Flag("patroni.port", "Patroni port").Default("8008").StringVar(&opts.Port)
-	kingpin.Flag("patroni.auth.enabled", "Patroni REST API authentication is enabled: verify that every cluster member enforces it and accepts the same credentials.").BoolVar(&opts.AuthEnabled)
+	kingpin.Flag("patroni.auth.enabled", "Check the Patroni REST API authentication of this node: that it rejects unauthenticated requests and accepts the configured credentials. Run one exporter per node with the same credentials.").BoolVar(&opts.AuthEnabled)
 	kingpin.Flag("patroni.auth.username", "Patroni REST API username (restapi.authentication.username).").Envar("PATRONI_EXPORTER_AUTH_USERNAME").StringVar(&opts.Username)
-	kingpin.Flag("patroni.auth.allow-any-member-endpoint", "Also probe cluster members whose api_url scheme or port differ from --patroni.host and --patroni.port. By default they are skipped, so credentials are only sent to the endpoint kind you configured.").BoolVar(&opts.AllowAnyMemberEndpoint)
-	authInterval := kingpin.Flag("patroni.auth.interval", "How long to reuse the result of the authentication check. Every check sends 2 requests to each cluster member, and each unauthenticated one is a 401 in Patroni's logs. 0 checks on every scrape. The whole check is bounded by --patroni.timeout.").Default("1m").Duration()
 	passwordFile := kingpin.Flag("patroni.auth.password-file", "File containing the Patroni REST API password. Alternatively set PATRONI_EXPORTER_AUTH_PASSWORD.").String()
 
 	promlogConfig := &promlog.Config{}
@@ -57,8 +57,8 @@ func main() {
 		}
 	}
 
-	if opts.AuthEnabled && strings.HasPrefix(strings.ToLower(opts.Host), "http://") {
-		level.Warn(logger).Log("msg", "Patroni REST API credentials are sent over plain HTTP; use an https --patroni.host and https member api_urls if the network is not trusted")
+	if opts.AuthEnabled && sendsCredentialsInClear(opts.Host) {
+		level.Warn(logger).Log("msg", "Patroni REST API credentials are sent over plain HTTP to a non-local host; use an https --patroni.host if the network is not trusted")
 	}
 
 	httpClient := resty.New()
@@ -67,7 +67,7 @@ func main() {
 	patroniCollector := collector.NewPatroniCollector(patroniClient, logger)
 	prometheus.MustRegister(patroniCollector)
 	if opts.AuthEnabled {
-		prometheus.MustRegister(collector.NewAuthCollector(patroniClient, logger, *authInterval, *timeout))
+		prometheus.MustRegister(collector.NewAuthCollector(patroniClient, logger, *timeout))
 	}
 	prometheus.MustRegister(version.NewCollector("patroni_exporter"))
 
@@ -106,6 +106,23 @@ func (l restyLogger) Warnf(format string, v ...interface{}) {
 }
 func (l restyLogger) Debugf(format string, v ...interface{}) {
 	level.Debug(l.logger).Log("msg", fmt.Sprintf(format, v...))
+}
+
+// sendsCredentialsInClear reports whether basic auth credentials would travel
+// unencrypted over the network, that is plain http to a host other than this machine.
+func sendsCredentialsInClear(host string) bool {
+	u, err := url.Parse(host)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	name := u.Hostname()
+	if name == "localhost" {
+		return false
+	}
+	if ip := net.ParseIP(name); ip != nil && ip.IsLoopback() {
+		return false
+	}
+	return true
 }
 
 // loadPassword reads the REST API password from the file or, if no file is
