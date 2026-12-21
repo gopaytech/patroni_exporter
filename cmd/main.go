@@ -59,6 +59,10 @@ func main() {
 			level.Error(logger).Log("msg", "Invalid authentication configuration", "err", err)
 			os.Exit(1)
 		}
+		// A warning, not an error, so an existing deployment cannot break.
+		if *passwordFile != "" && passwordFileReadableByOthers(*passwordFile) {
+			level.Warn(logger).Log("msg", "The password file is readable by other users; restrict it to the exporter, for example chmod 600", "file", *passwordFile)
+		}
 	}
 
 	if opts.AuthEnabled && sendsCredentialsInClear(opts.Host) {
@@ -110,6 +114,14 @@ func (l restyLogger) Warnf(format string, v ...interface{}) {
 }
 func (l restyLogger) Debugf(format string, v ...interface{}) {
 	level.Debug(l.logger).Log("msg", fmt.Sprintf(format, v...))
+}
+
+// passwordFileReadableByOthers reports whether the group or anyone else can
+// access the file. It is false when the file cannot be inspected, because
+// loading it reports that problem separately.
+func passwordFileReadableByOthers(file string) bool {
+	fi, err := os.Stat(file)
+	return err == nil && fi.Mode().Perm()&0077 != 0
 }
 
 // sendsCredentialsInClear reports whether basic auth credentials would travel

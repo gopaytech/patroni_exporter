@@ -43,7 +43,7 @@ func NewAuthCollector(client client.AuthClient, logger log.Logger, deadline time
 			nil, nil),
 		validDesc: prometheus.NewDesc(
 			prometheus.BuildFQName(namespace, "node_auth", "credentials_valid"),
-			"1 if this node accepts the configured REST API credentials, 0 if it rejects them",
+			"1 if this node accepts the configured REST API credentials, 0 if it rejects them. Only meaningful together with patroni_node_auth_enabled: a node with authentication disabled accepts any credential",
 			nil, nil),
 		logger:   logger,
 		client:   client,

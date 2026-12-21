@@ -33,7 +33,7 @@ func newAuth(c client.AuthClient) prometheus.Collector {
 
 const (
 	helpEnabled = "# HELP patroni_node_auth_enabled 1 if REST API authentication is enabled on this node (it rejects unauthenticated requests), 0 if it accepts them\n# TYPE patroni_node_auth_enabled gauge\n"
-	helpValid   = "# HELP patroni_node_auth_credentials_valid 1 if this node accepts the configured REST API credentials, 0 if it rejects them\n# TYPE patroni_node_auth_credentials_valid gauge\n"
+	helpValid   = "# HELP patroni_node_auth_credentials_valid 1 if this node accepts the configured REST API credentials, 0 if it rejects them. Only meaningful together with patroni_node_auth_enabled: a node with authentication disabled accepts any credential\n# TYPE patroni_node_auth_credentials_valid gauge\n"
 	helpProbe   = "# HELP patroni_node_auth_probe_success 1 if both authentication probes against this node gave a conclusive answer\n# TYPE patroni_node_auth_probe_success gauge\n"
 )
 
