@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/ioutil"
 	"net/http"
 	"os"
 	"strings"
 
+	"github.com/go-kit/kit/log"
 	"github.com/go-kit/kit/log/level"
 	"github.com/go-resty/resty/v2"
 	"github.com/prometheus/client_golang/prometheus"
@@ -33,13 +35,17 @@ func main() {
 	kingpin.Flag("patroni.port", "Patroni port").Default("8008").StringVar(&opts.Port)
 	kingpin.Flag("patroni.auth.enabled", "Patroni REST API authentication is enabled: verify that every cluster member enforces it and accepts the same credentials.").BoolVar(&opts.AuthEnabled)
 	kingpin.Flag("patroni.auth.username", "Patroni REST API username (restapi.authentication.username).").Envar("PATRONI_EXPORTER_AUTH_USERNAME").StringVar(&opts.Username)
+	kingpin.Flag("patroni.auth.allow-any-member-endpoint", "Also probe cluster members whose api_url scheme or port differ from --patroni.host and --patroni.port. By default they are skipped, so credentials are only sent to the endpoint kind you configured.").BoolVar(&opts.AllowAnyMemberEndpoint)
+	authInterval := kingpin.Flag("patroni.auth.interval", "How long to reuse the result of the authentication check. Every check sends 2 requests to each cluster member, and each unauthenticated one is a 401 in Patroni's logs. 0 checks on every scrape. The whole check is bounded by --patroni.timeout.").Default("1m").Duration()
 	passwordFile := kingpin.Flag("patroni.auth.password-file", "File containing the Patroni REST API password. Alternatively set PATRONI_EXPORTER_AUTH_PASSWORD.").String()
 
 	promlogConfig := &promlog.Config{}
-	logger := promlog.New(promlogConfig)
 	flag.AddFlags(kingpin.CommandLine, promlogConfig)
 	kingpin.HelpFlag.Short('h')
 	kingpin.Parse()
+	// The logger must be created after the flags are parsed, otherwise
+	// --log.level and --log.format have no effect.
+	logger := promlog.New(promlogConfig)
 
 	level.Info(logger).Log("msg", "Starting patroni_exporter", "version", version.Info())
 	level.Info(logger).Log("msg", "Build context", "context", version.BuildContext())
@@ -51,12 +57,17 @@ func main() {
 		}
 	}
 
-	httpClient := resty.New().SetTimeout(*timeout)
+	if opts.AuthEnabled && strings.HasPrefix(strings.ToLower(opts.Host), "http://") {
+		level.Warn(logger).Log("msg", "Patroni REST API credentials are sent over plain HTTP; use an https --patroni.host and https member api_urls if the network is not trusted")
+	}
+
+	httpClient := resty.New()
+	httpClient.SetLogger(restyLogger{logger}).SetTimeout(*timeout)
 	patroniClient := client.NewPatroniClient(httpClient, opts)
 	patroniCollector := collector.NewPatroniCollector(patroniClient, logger)
 	prometheus.MustRegister(patroniCollector)
 	if opts.AuthEnabled {
-		prometheus.MustRegister(collector.NewAuthCollector(patroniClient, logger))
+		prometheus.MustRegister(collector.NewAuthCollector(patroniClient, logger, *authInterval, *timeout))
 	}
 	prometheus.MustRegister(version.NewCollector("patroni_exporter"))
 
@@ -79,6 +90,22 @@ func setupHandler() {
 		</body>
 		</html>`))
 	})
+}
+
+// restyLogger sends the HTTP client's own messages to the exporter logger at
+// debug level. Its "Basic Auth in HTTP mode is not secure" warning would
+// otherwise be printed unstructured on every probe; it is logged once at
+// startup instead.
+type restyLogger struct{ logger log.Logger }
+
+func (l restyLogger) Errorf(format string, v ...interface{}) {
+	level.Error(l.logger).Log("msg", fmt.Sprintf(format, v...))
+}
+func (l restyLogger) Warnf(format string, v ...interface{}) {
+	level.Debug(l.logger).Log("msg", fmt.Sprintf(format, v...))
+}
+func (l restyLogger) Debugf(format string, v ...interface{}) {
+	level.Debug(l.logger).Log("msg", fmt.Sprintf(format, v...))
 }
 
 // loadPassword reads the REST API password from the file or, if no file is

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,16 +42,17 @@ type ClusterMember struct {
 }
 
 // AuthClient is the part of the client needed to verify that REST API
-// credentials are consistent across the cluster.
+// credentials are consistent across the cluster. Every call honours the
+// context, so the caller can bound a whole check with one deadline.
 type AuthClient interface {
-	GetClusterMembers() ([]ClusterMember, error)
+	GetClusterMembers(ctx context.Context) ([]ClusterMember, error)
 	// ProbeAuth sends a side-effect free request to the member, with or
 	// without the configured credentials.
-	ProbeAuth(member ClusterMember, withCredentials bool) (AuthProbeResult, error)
+	ProbeAuth(ctx context.Context, member ClusterMember, withCredentials bool) (AuthProbeResult, error)
 }
 
-func (p *patroniClient) GetClusterMembers() ([]ClusterMember, error) {
-	resp, err := p.resty.R().Get("/cluster")
+func (p *patroniClient) GetClusterMembers(ctx context.Context) ([]ClusterMember, error) {
+	resp, err := p.resty.R().SetContext(ctx).Get("/cluster")
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +69,29 @@ func (p *patroniClient) GetClusterMembers() ([]ClusterMember, error) {
 	return body.Members, nil
 }
 
-func (p *patroniClient) ProbeAuth(member ClusterMember, withCredentials bool) (AuthProbeResult, error) {
+// checkMemberEndpoint refuses to probe a member whose scheme or port differ
+// from the Patroni endpoint the operator configured (--patroni.host and
+// --patroni.port), unless --patroni.auth.allow-any-member-endpoint is set.
+//
+// api_url comes from the DCS, so whoever can write there could otherwise point
+// a member at a host of their choosing and receive the REST API password.
+// This does not stop a host on the same port, so it narrows the exposure
+// rather than removing it.
+func (p *patroniClient) checkMemberEndpoint(u *url.URL, member string) error {
+	if p.allowAnyMemberEndpoint {
+		return nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	if u.Scheme != p.scheme || port != p.port {
+		return fmt.Errorf("api_url of member %q has scheme %q and port %q, which differ from --patroni.host and --patroni.port; skipping it (use --patroni.auth.allow-any-member-endpoint to probe it anyway)", member, u.Scheme, port)
+	}
+	return nil
+}
+
+func (p *patroniClient) ProbeAuth(ctx context.Context, member ClusterMember, withCredentials bool) (AuthProbeResult, error) {
 	if withCredentials && (p.username == "" || p.password == "") {
 		return AuthProbeInconclusive, errors.New("credentials are not configured")
 	}
@@ -79,9 +103,12 @@ func (p *patroniClient) ProbeAuth(member ClusterMember, withCredentials bool) (A
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return AuthProbeInconclusive, fmt.Errorf("unsupported api_url for member %q", member.Name)
 	}
+	if err := p.checkMemberEndpoint(u, member.Name); err != nil {
+		return AuthProbeInconclusive, err
+	}
 	u.User, u.Path, u.RawPath, u.RawQuery, u.Fragment = nil, authProbePath, "", "", ""
 
-	req := p.resty.R()
+	req := p.resty.R().SetContext(ctx)
 	if withCredentials {
 		req.SetBasicAuth(p.username, p.password)
 	}
