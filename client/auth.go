@@ -40,6 +40,9 @@ type AuthClient interface {
 }
 
 func (p *patroniClient) ProbeAuth(ctx context.Context, withCredentials bool) (AuthProbeResult, error) {
+	if p.hostHasCredentials {
+		return AuthProbeInconclusive, errors.New("--patroni.host must not contain credentials: they would be sent with the unauthenticated probe too")
+	}
 	if withCredentials && (p.username == "" || p.password == "") {
 		return AuthProbeInconclusive, errors.New("credentials are not configured")
 	}

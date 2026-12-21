@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 
 	"github.com/go-resty/resty/v2"
 
@@ -28,6 +29,11 @@ type patroniClient struct {
 	resty    *resty.Client
 	username string
 	password string
+
+	// hostHasCredentials is set when --patroni.host contains user:password@.
+	// Go would then send them as Basic auth on every request, including the
+	// probe that must be unauthenticated.
+	hostHasCredentials bool
 }
 
 func (p *patroniClient) GetMetrics() (PatroniResponse, error) {
@@ -55,6 +61,9 @@ func NewPatroniClient(httpClient *resty.Client, opts opts.PatroniOpts) *patroniC
 	// did not configure, so a redirect is an error instead.
 	httpClient.SetRedirectPolicy(resty.NoRedirectPolicy())
 	client := &patroniClient{resty: httpClient}
+	if u, err := url.Parse(opts.Host); err == nil && u.User != nil {
+		client.hostHasCredentials = true
+	}
 	if opts.AuthEnabled {
 		client.username, client.password = opts.Username, opts.Password
 	}

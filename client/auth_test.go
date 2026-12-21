@@ -194,3 +194,30 @@ func TestGetMetricsDoesNotFollowRedirects(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, 0, targetRequests)
 }
+
+// Go sends the userinfo of a URL as Basic auth on its own. With credentials in
+// --patroni.host the "unauthenticated" probe would carry them too, a protected
+// node would answer 400, and it would be reported as having auth disabled.
+func TestProbeAuthRefusesCredentialsInHost(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized) // a protected node
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	c := client.NewPatroniClient(resty.New(), opts.PatroniOpts{
+		Host: "http://u:p@127.0.0.1", Port: srv.Listener.Addr().String()[len("127.0.0.1:"):],
+		AuthEnabled: true, Username: "u", Password: "p",
+	})
+	for _, withCreds := range []bool{false, true} {
+		res, err := c.ProbeAuth(ctx, withCreds)
+		assert.Error(t, err, "credentials=%v", withCreds)
+		assert.Equal(t, client.AuthProbeInconclusive, res, "a protected node must not be reported as unprotected (credentials=%v)", withCreds)
+	}
+	assert.Equal(t, 0, requests, "nothing may be sent")
+}

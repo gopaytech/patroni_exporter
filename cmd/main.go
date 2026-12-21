@@ -51,6 +51,10 @@ func main() {
 	level.Info(logger).Log("msg", "Build context", "context", version.BuildContext())
 
 	if opts.AuthEnabled {
+		if err := opts.Validate(); err != nil {
+			level.Error(logger).Log("msg", "Invalid authentication configuration", "err", err)
+			os.Exit(1)
+		}
 		if err := loadPassword(*passwordFile); err != nil {
 			level.Error(logger).Log("msg", "Invalid authentication configuration", "err", err)
 			os.Exit(1)
