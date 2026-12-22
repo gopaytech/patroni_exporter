@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 
 	"github.com/go-resty/resty/v2"
 
@@ -10,37 +11,44 @@ import (
 )
 
 type PatroniClient interface {
-	GetMetrics() (patroniJSONResp, error)
+	GetMetrics() (PatroniResponse, error)
 }
 
-type patroniField struct {
+type PatroniField struct {
 	Scope   string `json:"scope"`
 	Version string `json:"version"`
 }
 
-type patroniJSONResp struct {
+type PatroniResponse struct {
 	State   string       `json:"state"`
 	Role    string       `json:"role"`
-	Patroni patroniField `json:"patroni"`
+	Patroni PatroniField `json:"patroni"`
 }
 
 type patroniClient struct {
-	resty *resty.Client
+	resty    *resty.Client
+	username string
+	password string
+
+	// hostHasCredentials is set when --patroni.host contains user:password@.
+	// Go would then send them as Basic auth on every request, including the
+	// probe that must be unauthenticated.
+	hostHasCredentials bool
 }
 
-func (p *patroniClient) GetMetrics() (patroniJSONResp, error) {
+func (p *patroniClient) GetMetrics() (PatroniResponse, error) {
 	resp, err := p.resty.R().Get("/patroni")
 	if err != nil {
-		return patroniJSONResp{}, err
+		return PatroniResponse{}, err
 	}
 	if resp.IsError() {
-		return patroniJSONResp{}, fmt.Errorf("got response status %d", resp.StatusCode())
+		return PatroniResponse{}, fmt.Errorf("got response status %d", resp.StatusCode())
 	}
 
-	var objmap patroniJSONResp
+	var objmap PatroniResponse
 	err = json.Unmarshal(resp.Body(), &objmap)
 	if err != nil {
-		return patroniJSONResp{}, err
+		return PatroniResponse{}, err
 	}
 
 	return objmap, nil
@@ -48,7 +56,16 @@ func (p *patroniClient) GetMetrics() (patroniJSONResp, error) {
 
 func NewPatroniClient(httpClient *resty.Client, opts opts.PatroniOpts) *patroniClient {
 	httpClient.SetHostURL(fmt.Sprintf("%s:%s", opts.Host, opts.Port))
-	return &patroniClient{
-		resty: httpClient,
+	// Patroni never answers with a redirect. Following one would send the
+	// request, and for the auth probe the credentials, to a host the operator
+	// did not configure, so a redirect is an error instead.
+	httpClient.SetRedirectPolicy(resty.NoRedirectPolicy())
+	client := &patroniClient{resty: httpClient}
+	if u, err := url.Parse(opts.Host); err == nil && u.User != nil {
+		client.hostHasCredentials = true
 	}
+	if opts.AuthEnabled {
+		client.username, client.password = opts.Username, opts.Password
+	}
+	return client
 }
